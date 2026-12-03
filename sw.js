@@ -1,7 +1,7 @@
 // Service Worker — Especialidades Médicas Pinares (San Cristóbal)
 // La versión del caché fuerza la actualización en todos los dispositivos.
 // Cada vez que subas una versión nueva del index.html, incrementá este número.
-const CACHE_VERSION = 'pinares-v6';
+const CACHE_VERSION = 'pinares-v7';
 const CACHE_NAME = `pinares-cache-${CACHE_VERSION}`;
 
 // Instalar: activar de inmediato sin esperar
