@@ -2074,6 +2074,47 @@ window._horarioSigueLibre = async (medicoId, fecha, hora) => {
   }
 };
 
+window._durDeEsteSlot = (fecha, hora) => {
+  try{ return (window._durSlotMap && window._durSlotMap.get(fecha + '|' + hora)) || 45; }
+  catch(_){ return 45; }
+};
+
+// ── DEVOLVER UN ESPACIO QUE SE LIBERÓ ───────────────────────────────────
+//
+// Tomar un espacio nunca necesitó la agenda: esta app resta, de los horarios
+// publicados, las horas que ya tienen cita, y eso lo hace sola. Devolverlo sí
+// la necesitaba, porque el documento del horario lo BORRA la agenda cuando ve
+// esa hora ocupada, y solo ella lo volvía a crear. Por eso se cancelaba de
+// noche y la hora no reaparecía hasta que alguien abriera la agenda.
+//
+// La agenda sigue mandando: si en su próxima publicación calcula que esa hora
+// ya no va, la quita. Esto solo adelanta el trabajo. Y nunca se crea si ya
+// hay uno: ofrecer dos veces el mismo espacio es peor que no ofrecerlo.
+window._reponerEspacio = async (cita) => {
+  try{
+    if(!cita || !cita.fecha || !cita.hora || !cita.medicoId) return;
+    const ss = await getDocs(query(window._slotsCol, where('fecha','==',cita.fecha)));
+    const yaEsta = ss.docs.some(d => {
+      const x = d.data();
+      return x.hora === cita.hora && x.medicoId === cita.medicoId &&
+             x.clinica === 'sancristobal' && x.disponible !== false;
+    });
+    if (yaEsta) return;
+    await addDoc(window._slotsCol, {
+      fecha: cita.fecha,
+      hora: cita.hora,
+      durMin: Number(cita.durMin) > 0 ? Number(cita.durMin) : 45,
+      medicoId: cita.medicoId,
+      clinica: 'sancristobal',
+      disponible: true,
+      publicadoEn: new Date().toISOString(),
+      repuestoPorApp: true,
+    });
+    invalidarSlotsSC();
+    console.log('Espacio devuelto:', cita.fecha, cita.hora);
+  }catch(e){ console.log('reponer espacio:', e); }
+};
+
 window._guardarCita = async (cita) => {
   await window._listo;
   const { publico, privado } = window._separarDatos(cita);
@@ -2629,6 +2670,10 @@ async function cargarSlotsSC(mid) {
     if (x.clinica !== 'sancristobal') return;
     if (!map.has(x.fecha)) map.set(x.fecha, []);
     map.get(x.fecha).push(x.hora);
+    // La duración del espacio se guarda aparte. Antes se tiraba: la cita se
+    // escribía sin minutos y la agenda tenía que deducirlos.
+    try{ (window._durSlotMap || (window._durSlotMap = new Map()))
+           .set(x.fecha + '|' + x.hora, Number(x.durMin) || 0); }catch(_){}
   });
   map.forEach(v => v.sort((a,b) => a.localeCompare(b)));
   // Si el paciente ya cambió de especialidad mientras esto cargaba, lo que
@@ -3604,6 +3649,9 @@ const _confirmarCitaReal = async () => {
     precio: S.precio,
     fecha: fechaCita,
     hora: S.selectedSlot,
+    // Los minutos del espacio que se toma, para que la agenda no los deduzca
+    // y para poder devolverlo igual si se cancela.
+    durMin: window._durDeEsteSlot(fechaCita, S.selectedSlot),
     medicoId: mid,
     medicoNombre: medico.nombre,
     clinica: 'sancristobal',
@@ -4066,7 +4114,15 @@ async function loadAgenda() {
 window.cambiarEstado = async (docId, estado) => {
   if (estado==='cancelada' && !confirm('¿Cancelar esta cita?')) return;
   try {
+    // Se leen sus datos ANTES de cambiarla: después hacen falta para devolver
+    // el espacio y ya no se sabría a qué hora era.
+    let previa = null;
+    if (estado === 'cancelada'){
+      try{ const s = await getDoc(doc(window._db,'citas',docId));
+           if(s.exists()) previa = s.data(); }catch(_){}
+    }
     await updateDoc(doc(window._db,'citas',docId), {estado});
+    if (previa) await window._reponerEspacio(previa);
     loadAgenda();
   } catch(e) { alert('Error al actualizar'); }
 };
@@ -4134,7 +4190,17 @@ window.guardarReagenda = async () => {
   if (!S.reagendaSlot) { alert('Seleccione un horario'); return; }
   const fecha = document.getElementById('reagFecha').value;
   try {
-    await updateDoc(doc(window._db,'citas',S.reagendaCitaId), {fecha, hora: S.reagendaSlot});
+    // La hora de la que se mueve también queda libre, y se perdía igual que
+    // una cancelación.
+    let previa = null;
+    try{ const s = await getDoc(doc(window._db,'citas',S.reagendaCitaId));
+         if(s.exists()) previa = s.data(); }catch(_){}
+    await updateDoc(doc(window._db,'citas',S.reagendaCitaId), {
+      fecha, hora: S.reagendaSlot,
+      durMin: window._durDeEsteSlot(fecha, S.reagendaSlot),
+    });
+    if (previa && (previa.fecha !== fecha || previa.hora !== S.reagendaSlot))
+      await window._reponerEspacio(previa);
     closeModal('modalReagendar');
     loadAgenda();
   } catch(e) { alert('Error al reagendar'); }
